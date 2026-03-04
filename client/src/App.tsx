@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect } from 'react'
 
 interface Category {
   name: string
@@ -13,7 +13,6 @@ interface Expense {
   category: string
   day: string
   week_key: string
-  created_at?: string
 }
 
 interface FormState {
@@ -35,6 +34,8 @@ const CATEGORIES: Category[] = [
 
 const DAYS: string[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
+const STORAGE_KEY = 'spent_expenses'
+
 function getWeekKey(): string {
   const now = new Date()
   const day = now.getDay()
@@ -51,12 +52,22 @@ function weekLabel(key: string): string {
   return `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
 }
 
-const API = '/api'
+function loadAll(): Record<string, Expense[]> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveAll(data: Record<string, Expense[]>): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+}
 
 export default function App() {
   const [weekKey, setWeekKey]     = useState<string>(getWeekKey())
-  const [expenses, setExpenses]   = useState<Expense[]>([])
-  const [loading, setLoading]     = useState<boolean>(false)
+  const [allData, setAllData]     = useState<Record<string, Expense[]>>(loadAll)
   const [adding, setAdding]       = useState<boolean>(false)
   const [filterCat, setFilterCat] = useState<string | null>(null)
   const [toast, setToast]         = useState<string | null>(null)
@@ -65,66 +76,49 @@ export default function App() {
     day: DAYS[new Date().getDay() === 0 ? 6 : new Date().getDay() - 1],
   })
 
+  // Persist to localStorage whenever data changes
+  useEffect(() => { saveAll(allData) }, [allData])
+
+  const expenses: Expense[] = allData[weekKey] ?? []
+
   const showToast = (msg: string): void => {
     setToast(msg)
     setTimeout(() => setToast(null), 1800)
   }
 
-  const fetchExpenses = useCallback(async (): Promise<void> => {
-    setLoading(true)
-    try {
-      const res = await fetch(`${API}/expenses/${weekKey}`)
-      const data: Expense[] = await res.json()
-      setExpenses(data)
-    } catch {
-      showToast('Could not reach server')
-    } finally {
-      setLoading(false)
-    }
-  }, [weekKey])
-
-  useEffect(() => { fetchExpenses() }, [fetchExpenses])
-
-  const addExpense = async (): Promise<void> => {
+  const addExpense = (): void => {
     if (!form.amount || isNaN(parseFloat(form.amount))) return
-    try {
-      const res = await fetch(`${API}/expenses`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: parseFloat(parseFloat(form.amount).toFixed(2)),
-          label: form.label || form.category,
-          category: form.category,
-          day: form.day,
-          week_key: weekKey,
-        }),
-      })
-      const newExp: Expense = await res.json()
-      setExpenses(prev => [...prev, newExp])
-      setForm(f => ({ ...f, amount: '', label: '' }))
-      setAdding(false)
-      showToast('Added!')
-    } catch {
-      showToast('Failed to save')
+    const entry: Expense = {
+      id: Date.now(),
+      amount: parseFloat(parseFloat(form.amount).toFixed(2)),
+      label: form.label || form.category,
+      category: form.category,
+      day: form.day,
+      week_key: weekKey,
     }
+    setAllData(prev => {
+      const updated = { ...prev, [weekKey]: [...(prev[weekKey] ?? []), entry] }
+      return updated
+    })
+    setForm(f => ({ ...f, amount: '', label: '' }))
+    setAdding(false)
+    showToast('Added!')
   }
 
-  const removeExpense = async (id: number): Promise<void> => {
-    try {
-      await fetch(`${API}/expenses/${id}`, { method: 'DELETE' })
-      setExpenses(prev => prev.filter(e => e.id !== id))
-    } catch {
-      showToast('Failed to delete')
-    }
+  const removeExpense = (id: number): void => {
+    setAllData(prev => ({
+      ...prev,
+      [weekKey]: (prev[weekKey] ?? []).filter(e => e.id !== id),
+    }))
   }
 
-  const filtered   = filterCat ? expenses.filter(e => e.category === filterCat) : expenses
-  const totalWeek  = expenses.reduce((s, e) => s + e.amount, 0)
-  const byCategory = CATEGORIES.map(c => ({
+  const filtered    = filterCat ? expenses.filter(e => e.category === filterCat) : expenses
+  const totalWeek   = expenses.reduce((s, e) => s + e.amount, 0)
+  const byCategory  = CATEGORIES.map(c => ({
     ...c, total: expenses.filter(e => e.category === c.name).reduce((s, e) => s + e.amount, 0),
   })).filter(c => c.total > 0)
-  const byDay      = DAYS.map(d => ({ day: d, total: expenses.filter(e => e.day === d).reduce((s, e) => s + e.amount, 0) }))
-  const maxDay     = Math.max(...byDay.map(d => d.total), 1)
+  const byDay       = DAYS.map(d => ({ day: d, total: expenses.filter(e => e.day === d).reduce((s, e) => s + e.amount, 0) }))
+  const maxDay      = Math.max(...byDay.map(d => d.total), 1)
   const isCurrentWk = weekKey === getWeekKey()
 
   const prevWeek = (): void => {
@@ -210,8 +204,7 @@ export default function App() {
 
         {/* Expense List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-          {loading && <div style={{ textAlign: 'center', padding: 32, color: '#444', fontSize: 13 }}>Loading…</div>}
-          {!loading && filtered.length === 0 && !adding && (
+          {filtered.length === 0 && !adding && (
             <div style={{ textAlign: 'center', padding: '40px 20px', color: '#333', fontSize: 13 }}>
               {expenses.length === 0 ? 'No expenses yet — add your first one below' : 'No expenses in this category'}
             </div>
